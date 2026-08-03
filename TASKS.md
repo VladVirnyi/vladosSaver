@@ -2,40 +2,39 @@
 
 ## Project setup
 
-- [ ] Create repository
-- [ ] Create virtual environment
-- [ ] Configure .env
-- [ ] Install dependencies
+- [x] Create repository
+- [x] Configure .env
+- [x] Install dependencies (`requirements.txt`)
 
 ## Telegram
 
-- [ ] Create bot
-- [ ] Handle incoming messages
-- [ ] Validate URLs
+- [x] Create bot (`bot/app.py`)
+- [x] Handle incoming messages (`bot/handlers.py`)
+- [x] Validate URLs (`bot/validators.py`)
 
 ## Downloader
 
-- [ ] Integrate yt-dlp
-- [ ] Detect platform
-- [ ] Download TikTok
-- [ ] Download Instagram Reels
-- [ ] Download Instagram posts
+- [x] Integrate yt-dlp (`bot/downloader.py`)
+- [x] Detect platform (`bot/platforms.py`, `bot/validators.py`)
+- [x] Download TikTok
+- [x] Download Instagram Reels
+- [x] Download Instagram posts
 
 ## Upload
 
-- [ ] Send videos
-- [ ] Send photos
-- [ ] Delete temporary files
+- [x] Send videos
+- [x] Send photos
+- [x] Delete temporary files (`bot/utils.py`)
 
 ## Error handling
 
-- [ ] Invalid URL
-- [ ] Private account
-- [ ] Download failure
-- [ ] Upload failure
+- [x] Invalid URL
+- [x] Private account
+- [x] Download failure
+- [x] Upload failure
 
 ## Polish
 
-- [ ] Logging
-- [ ] Documentation
-- [ ] README
+- [x] Logging (`bot/logger.py`)
+- [x] Documentation (`PROJECT.md`, `TASKS.md`)
+- [x] README (`README.md`)
