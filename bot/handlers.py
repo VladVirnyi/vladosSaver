@@ -42,24 +42,29 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not update.message or not update.message.text:
         return
 
+    chat_type = update.effective_chat.type if update.effective_chat else "private"
+    is_group_chat = chat_type in ("group", "supergroup")
+
     user_text = update.message.text.strip()
     raw_url = extract_url(user_text)
 
     # 1. Check if message contains a valid URL
     if not raw_url:
-        await update.message.reply_text(
-            "⚠️ Будь ласка, надішли дійсне посилання на TikTok або Instagram."
-        )
+        if not is_group_chat:
+            await update.message.reply_text(
+                "⚠️ Будь ласка, надішли дійсне посилання на TikTok або Instagram."
+            )
         return
 
     # 2. Detect Platform
     platform_info = detect_platform(raw_url)
     if platform_info.platform == PlatformType.UNSUPPORTED:
-        await update.message.reply_text(
-            "❌ Ця платформа наразі не підтримується. "
-            "Я можу завантажувати медіа лише з **TikTok** та **Instagram**.",
-            parse_mode="Markdown"
-        )
+        if not is_group_chat:
+            await update.message.reply_text(
+                "❌ Ця платформа наразі не підтримується. "
+                "Я можу завантажувати медіа лише з **TikTok** та **Instagram**.",
+                parse_mode="Markdown"
+            )
         return
 
     logger.info(f"User {update.effective_user.id} sent {platform_info.platform.display_name} URL: {raw_url}")
