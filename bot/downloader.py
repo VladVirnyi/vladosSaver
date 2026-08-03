@@ -1,5 +1,8 @@
 import asyncio
+import html
 import os
+import re
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Literal, Optional
@@ -11,6 +14,13 @@ from bot.utils import generate_unique_id, safe_cleanup, find_ffmpeg_location
 
 MediaType = Literal["video", "photo"]
 
+# Helper regex to clean ANSI escape sequences from error strings
+ANSI_CLEANER = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
+
+def clean_ansi(text: str) -> str:
+    """Remove ANSI escape color codes from error messages."""
+    return ANSI_CLEANER.sub('', text).strip()
+
 @dataclass
 class DownloadResult:
     files: List[Path]
@@ -19,7 +29,7 @@ class DownloadResult:
     session_dir: Optional[Path] = None
 
 class MediaDownloader:
-    """yt-dlp wrapper for downloading media from supported platforms."""
+    """yt-dlp wrapper with fallback support for downloading media."""
 
     def __init__(self, download_base_dir: Path = config.download_dir):
         self.download_base_dir = download_base_dir
@@ -36,11 +46,12 @@ class MediaDownloader:
         out_template = str(session_dir / "%(id)s.%(ext)s")
         ffmpeg_path = find_ffmpeg_location(BASE_DIR)
 
-        # Base yt-dlp options
+        # Base yt-dlp options (with no_color to avoid ANSI codes in output)
         ydl_opts = {
             "outtmpl": out_template,
             "quiet": True,
             "no_warnings": True,
+            "no_color": True,
             "noplaylist": True,
             "max_filesize": config.max_file_size,
             "writethumbnail": False,
@@ -62,10 +73,21 @@ class MediaDownloader:
         try:
             return self._execute_download(url, ydl_opts, session_dir, session_id)
         except yt_dlp.utils.DownloadError as e:
-            err_msg = str(e)
+            raw_err_msg = clean_ansi(str(e))
+            err_msg_lower = raw_err_msg.lower()
 
-            # If error is related to missing FFmpeg and ffmpeg was not detected, try single-file progressive format fallback
-            if ("ffmpeg" in err_msg.lower() or "merging" in err_msg.lower()) and not ffmpeg_path:
+            # Handle Instagram photo posts ("There is no video in this post")
+            if "there is no video in this post" in err_msg_lower or "no video" in err_msg_lower:
+                logger.info(f"Instagram photo post detected. Attempting photo fallback for URL: {url}")
+                try:
+                    return self._download_instagram_photo_fallback(url, session_dir, session_id)
+                except Exception as photo_err:
+                    logger.warning(f"Photo fallback failed: {photo_err}")
+                    safe_cleanup(session_dir)
+                    raise RuntimeError("У цьому дописі Instagram лише фото, і їх не вдалося завантажити.") from photo_err
+
+            # Handle missing FFmpeg error fallback
+            if ("ffmpeg" in err_msg_lower or "merging" in err_msg_lower) and not ffmpeg_path:
                 logger.info("Retrying download with single-file progressive format fallback...")
                 fallback_opts = dict(ydl_opts)
                 fallback_opts["format"] = "b/best"
@@ -80,15 +102,57 @@ class MediaDownloader:
                     ) from fallback_err
 
             safe_cleanup(session_dir)
-            if "Private" in err_msg or "login" in err_msg.lower():
+            if "private" in err_msg_lower or "login" in err_msg_lower:
                 raise PermissionError("This post is private or requires authorization.") from e
-            elif "not found" in err_msg.lower() or "404" in err_msg:
+            elif "not found" in err_msg_lower or "404" in err_msg_lower:
                 raise FileNotFoundError("The requested media was deleted or not found.") from e
             else:
-                raise RuntimeError(f"Download failed: {err_msg}") from e
+                clean_msg = raw_err_msg.replace("ERROR: ", "").strip()
+                raise RuntimeError(f"Download failed: {clean_msg}") from e
         except Exception as e:
             safe_cleanup(session_dir)
             raise e
+
+    def _download_instagram_photo_fallback(
+        self, url: str, session_dir: Path, session_id: str
+    ) -> DownloadResult:
+        """Fallback extractor for Instagram photo/image posts."""
+        shortcode_match = re.search(r'/(?:p|reel|reels)/([A-Za-z0-9_-]+)', url)
+        shortcode = shortcode_match.group(1) if shortcode_match else url.strip("/").split("/")[-1]
+
+        target_url = f"https://vxinstagram.com/p/{shortcode}"
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+
+        req = urllib.request.Request(target_url, headers=headers)
+        downloaded_files = []
+
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            html_content = resp.read().decode("utf-8", errors="ignore")
+            og_images = re.findall(r'<meta\s+property="og:image"\s+content="([^"]+)"', html_content)
+
+            for i, img_url in enumerate(og_images):
+                clean_url = html.unescape(img_url).replace("\\u0026", "&")
+                img_req = urllib.request.Request(clean_url, headers=headers)
+                with urllib.request.urlopen(img_req, timeout=15) as img_resp:
+                    data = img_resp.read()
+                    if data:
+                        out_path = session_dir / f"{shortcode}_{i}.jpg"
+                        out_path.write_bytes(data)
+                        downloaded_files.append(out_path)
+
+        if not downloaded_files:
+            raise RuntimeError("Could not extract photos from Instagram post.")
+
+        logger.info(
+            f"Successfully downloaded {len(downloaded_files)} photo(s) via fallback for session {session_id}"
+        )
+
+        return DownloadResult(
+            files=downloaded_files,
+            media_type="photo",
+            title=f"Instagram Photo {shortcode}",
+            session_dir=session_dir
+        )
 
     def _execute_download(
         self, url: str, ydl_opts: dict, session_dir: Path, session_id: str
