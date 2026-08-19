@@ -12,7 +12,13 @@ import yt_dlp
 
 from bot.config import config, BASE_DIR
 from bot.logger import logger
-from bot.utils import generate_unique_id, safe_cleanup, find_ffmpeg_location
+from bot.utils import (
+    generate_unique_id,
+    safe_cleanup,
+    find_ffmpeg_location,
+    optimize_video_for_mobile,
+    VideoMetadata
+)
 
 MediaType = Literal["video", "photo"]
 
@@ -29,9 +35,10 @@ class DownloadResult:
     media_type: MediaType
     title: Optional[str] = None
     session_dir: Optional[Path] = None
+    metadata: Optional[VideoMetadata] = None
 
 class MediaDownloader:
-    """yt-dlp wrapper with fallback support for downloading media."""
+    """yt-dlp wrapper with fallback and mobile optimization support for downloading media."""
 
     def __init__(self, download_base_dir: Path = config.download_dir):
         self.download_base_dir = download_base_dir
@@ -63,14 +70,23 @@ class MediaDownloader:
         if ffmpeg_path:
             logger.info(f"FFmpeg detected at: {ffmpeg_path}")
             ydl_opts["ffmpeg_location"] = ffmpeg_path
-            ydl_opts["format"] = "bestvideo+bestaudio/best"
+            # Prioritize H.264 (AVC) and AAC for 100% mobile Telegram compatibility
+            ydl_opts["format"] = (
+                "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
+                "bestvideo[vcodec^=avc]+bestaudio[acodec^=mp4a]/"
+                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
+                "bestvideo+bestaudio/best"
+            )
             ydl_opts["merge_output_format"] = "mp4"
+            ydl_opts["postprocessor_args"] = {
+                "Merger": ["-movflags", "+faststart"]
+            }
         else:
             logger.warning(
                 "FFmpeg not found in local ffmpeg/ directory or system PATH. "
                 "Attempting fallback to single-file progressive formats."
             )
-            ydl_opts["format"] = "b/best"
+            ydl_opts["format"] = "b[ext=mp4]/b/best"
 
         try:
             return self._execute_download(url, ydl_opts, session_dir, session_id)
@@ -162,13 +178,17 @@ class MediaDownloader:
                     raise RuntimeError("Downloaded TikTok video stream is empty.")
                 out_path.write_bytes(video_bytes)
 
+        # Optimize for mobile streaming & extract metadata
+        metadata = optimize_video_for_mobile(out_path, BASE_DIR)
+
         logger.info(f"Successfully downloaded TikTok video via fallback for session {session_id}")
 
         return DownloadResult(
             files=[out_path],
             media_type="video",
             title=title,
-            session_dir=session_dir
+            session_dir=session_dir,
+            metadata=metadata
         )
 
     def _download_instagram_photo_fallback(
@@ -236,6 +256,12 @@ class MediaDownloader:
             is_all_photos = all(f.suffix.lower() in photo_exts for f in downloaded_files)
             media_type: MediaType = "photo" if is_all_photos else "video"
 
+            metadata = None
+            if media_type == "video":
+                # Ensure all video files are fully compatible with mobile devices
+                for vid_file in downloaded_files:
+                    metadata = optimize_video_for_mobile(vid_file, BASE_DIR)
+
             logger.info(
                 f"Successfully downloaded {len(downloaded_files)} file(s) "
                 f"as '{media_type}' in session {session_id}"
@@ -245,5 +271,6 @@ class MediaDownloader:
                 files=downloaded_files,
                 media_type=media_type,
                 title=title,
-                session_dir=session_dir
+                session_dir=session_dir,
+                metadata=metadata
             )

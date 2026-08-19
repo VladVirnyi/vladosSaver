@@ -1,9 +1,19 @@
+import json
 import os
 import shutil
+import subprocess
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Union
 from bot.logger import logger
+
+@dataclass
+class VideoMetadata:
+    width: Optional[int] = None
+    height: Optional[int] = None
+    duration: Optional[int] = None
+    thumbnail_path: Optional[Path] = None
 
 def generate_unique_id() -> str:
     """Generate a unique ID string for isolated temporary download sessions."""
@@ -61,6 +71,121 @@ def find_ffmpeg_location(base_dir: Union[str, Path]) -> Optional[str]:
 
     return None
 
+def optimize_video_for_mobile(video_path: Union[str, Path], base_dir: Union[str, Path]) -> VideoMetadata:
+    """
+    Ensures maximum compatibility for mobile Telegram players (iOS/Android):
+    1. Verifies codec is H.264 (AVC) and pixel format is yuv420p. Transcodes if needed.
+    2. Ensures audio is AAC.
+    3. Applies -movflags +faststart so video streams immediately without freezing on 1st frame.
+    4. Extracts video dimensions (width, height, duration) and generates a preview thumbnail.
+    """
+    path = Path(video_path)
+    if not path.exists() or not path.is_file():
+        return VideoMetadata()
+
+    ffmpeg_dir = find_ffmpeg_location(base_dir)
+    if not ffmpeg_dir:
+        return VideoMetadata()
+
+    ffmpeg_bin = Path(ffmpeg_dir) / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+    ffprobe_bin = Path(ffmpeg_dir) / ("ffprobe.exe" if os.name == "nt" else "ffprobe")
+
+    if not ffmpeg_bin.exists() or not ffprobe_bin.exists():
+        return VideoMetadata()
+
+    # 1. Probe video streams
+    probe_cmd = [
+        str(ffprobe_bin),
+        "-v", "quiet",
+        "-print_format", "json",
+        "-show_streams",
+        "-show_format",
+        str(path)
+    ]
+    p = subprocess.run(probe_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if p.returncode != 0:
+        return VideoMetadata()
+
+    try:
+        data = json.loads(p.stdout)
+    except Exception:
+        return VideoMetadata()
+
+    v_stream = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), None)
+    a_stream = next((s for s in data.get("streams", []) if s.get("codec_type") == "audio"), None)
+
+    if not v_stream:
+        return VideoMetadata()
+
+    vcodec = (v_stream.get("codec_name") or "").lower()
+    pix_fmt = (v_stream.get("pix_fmt") or "").lower()
+    acodec = (a_stream.get("codec_name") or "").lower() if a_stream else ""
+
+    # Mobile compatibility check: AV1 (av01), VP9 (vp09), HEVC on incompatible setups freeze on mobile
+    needs_v_transcode = vcodec not in ("h264", "avc1") or pix_fmt != "yuv420p"
+    needs_a_transcode = bool(a_stream and acodec not in ("aac", "mp3"))
+
+    fixed_path = path.with_name(f"fixed_{path.name}")
+    ffmpeg_cmd = [str(ffmpeg_bin), "-y", "-i", str(path)]
+
+    if needs_v_transcode:
+        logger.info(f"Transcoding video codec '{vcodec}' ({pix_fmt}) to H.264 (yuv420p) for mobile playback")
+        ffmpeg_cmd.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast", "-crf", "23"])
+    else:
+        ffmpeg_cmd.extend(["-c:v", "copy"])
+
+    if needs_a_transcode:
+        logger.info(f"Transcoding audio codec '{acodec}' to AAC for mobile playback")
+        ffmpeg_cmd.extend(["-c:a", "aac", "-b:a", "128k"])
+    else:
+        ffmpeg_cmd.extend(["-c:a", "copy"])
+
+    # Always ensure +faststart
+    ffmpeg_cmd.extend(["-movflags", "+faststart", str(fixed_path)])
+
+    try:
+        res = subprocess.run(ffmpeg_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if res.returncode == 0 and fixed_path.exists():
+            path.unlink(missing_ok=True)
+            fixed_path.rename(path)
+
+            # Re-probe for updated dimensions/duration
+            p_updated = subprocess.run(probe_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            if p_updated.returncode == 0:
+                data = json.loads(p_updated.stdout)
+                v_stream = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), None)
+    except Exception as e:
+        logger.warning(f"FFmpeg optimization failed: {e}")
+        safe_cleanup(fixed_path)
+
+    width = int(v_stream.get("width", 0)) if v_stream and v_stream.get("width") else None
+    height = int(v_stream.get("height", 0)) if v_stream and v_stream.get("height") else None
+    duration = None
+    if data.get("format", {}).get("duration"):
+        try:
+            duration = int(float(data["format"]["duration"]))
+        except Exception:
+            pass
+
+    # Generate thumbnail
+    thumb_path = path.with_name(f"thumb_{path.stem}.jpg")
+    thumb_cmd = [
+        str(ffmpeg_bin),
+        "-y",
+        "-ss", "00:00:01",
+        "-i", str(path),
+        "-vframes", "1",
+        "-q:v", "2",
+        str(thumb_path)
+    ]
+    try:
+        thumb_res = subprocess.run(thumb_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        final_thumb = thumb_path if thumb_res.returncode == 0 and thumb_path.exists() else None
+    except Exception:
+        final_thumb = None
+
+    return VideoMetadata(width=width, height=height, duration=duration, thumbnail_path=final_thumb)
+
 def safe_cleanup(path: Union[str, Path]) -> None:
     """
     Safely delete a file or directory.
@@ -76,4 +201,3 @@ def safe_cleanup(path: Union[str, Path]) -> None:
             logger.debug(f"Deleted directory: {p}")
     except Exception as e:
         logger.warning(f"Failed to clean up path '{path}': {e}")
-

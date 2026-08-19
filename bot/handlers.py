@@ -95,16 +95,30 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
         # 6. Upload files to user
         for file_path in download_result.files:
-            with open(file_path, "rb") as media_file:
-                if download_result.media_type == "video":
-                    await update.message.reply_video(
-                        video=media_file,
-                        supports_streaming=True,
-                        read_timeout=60,
-                        write_timeout=60,
-                        connect_timeout=60
-                    )
-                else:
+            if download_result.media_type == "video":
+                meta = download_result.metadata
+                thumb_file = None
+                if meta and meta.thumbnail_path and meta.thumbnail_path.exists():
+                    thumb_file = open(meta.thumbnail_path, "rb")
+
+                try:
+                    with open(file_path, "rb") as media_file:
+                        await update.message.reply_video(
+                            video=media_file,
+                            thumbnail=thumb_file,
+                            width=meta.width if meta else None,
+                            height=meta.height if meta else None,
+                            duration=meta.duration if meta else None,
+                            supports_streaming=True,
+                            read_timeout=60,
+                            write_timeout=60,
+                            connect_timeout=60
+                        )
+                finally:
+                    if thumb_file:
+                        thumb_file.close()
+            else:
+                with open(file_path, "rb") as media_file:
                     await update.message.reply_photo(
                         photo=media_file,
                         read_timeout=60,
