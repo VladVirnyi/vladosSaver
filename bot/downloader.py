@@ -1,7 +1,9 @@
 import asyncio
 import html
+import json
 import os
 import re
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -76,6 +78,14 @@ class MediaDownloader:
             raw_err_msg = clean_ansi(str(e))
             err_msg_lower = raw_err_msg.lower()
 
+            # Handle TikTok extraction errors ("Unable to extract universal data for rehydration", etc.)
+            if "tiktok" in err_msg_lower or "rehydration" in err_msg_lower or "unable to extract" in err_msg_lower:
+                logger.info(f"TikTok extraction error detected. Attempting TikWM fallback for URL: {url}")
+                try:
+                    return self._download_tiktok_fallback(url, session_dir, session_id)
+                except Exception as tt_err:
+                    logger.warning(f"TikTok fallback failed: {tt_err}")
+
             # Handle Instagram photo posts ("There is no video in this post")
             if "there is no video in this post" in err_msg_lower or "no video" in err_msg_lower:
                 logger.info(f"Instagram photo post detected. Attempting photo fallback for URL: {url}")
@@ -112,6 +122,54 @@ class MediaDownloader:
         except Exception as e:
             safe_cleanup(session_dir)
             raise e
+
+    def _download_tiktok_fallback(
+        self, url: str, session_dir: Path, session_id: str
+    ) -> DownloadResult:
+        """Fallback extractor for TikTok videos using TikWM API."""
+        api_url = "https://www.tikwm.com/api/?" + urllib.parse.urlencode({"url": url, "hd": 1})
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+        }
+
+        req = urllib.request.Request(api_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            if data.get("code") != 0:
+                raise RuntimeError(f"TikWM API error: {data.get('msg')}")
+
+            play_url = data.get("data", {}).get("play") or data.get("data", {}).get("wmplay")
+            if not play_url:
+                raise RuntimeError("TikWM did not return a valid video URL.")
+
+            if play_url.startswith("//"):
+                play_url = "https:" + play_url
+            elif not play_url.startswith("http"):
+                play_url = "https://www.tikwm.com" + play_url
+
+            vid_id = data.get("data", {}).get("id") or f"tiktok_{session_id}"
+            title = data.get("data", {}).get("title") or "TikTok Video"
+            out_path = session_dir / f"{vid_id}.mp4"
+
+            vid_headers = {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                "Referer": "https://www.tiktok.com/",
+            }
+            vid_req = urllib.request.Request(play_url, headers=vid_headers)
+            with urllib.request.urlopen(vid_req, timeout=30) as vid_resp:
+                video_bytes = vid_resp.read()
+                if not video_bytes:
+                    raise RuntimeError("Downloaded TikTok video stream is empty.")
+                out_path.write_bytes(video_bytes)
+
+        logger.info(f"Successfully downloaded TikTok video via fallback for session {session_id}")
+
+        return DownloadResult(
+            files=[out_path],
+            media_type="video",
+            title=title,
+            session_dir=session_dir
+        )
 
     def _download_instagram_photo_fallback(
         self, url: str, session_dir: Path, session_id: str
