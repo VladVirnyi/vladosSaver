@@ -1,0 +1,8 @@
+[Unit]
+Description=vladosSaver: weekly rebuild with latest yt-dlp
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash __REPO_DIR__/deploy/auto-update.sh --force

@@ -107,5 +107,24 @@ docker compose up -d --build
 docker compose logs -f   # перегляд логів
 ```
 
-Оновлення: `git pull && docker compose up -d --build`.
+### Автооновлення
+
+Один раз на сервері:
+
+```bash
+sudo bash deploy/install.sh
+```
+
+- кожні 5 хвилин сервер перевіряє GitHub і, якщо є нові коміти, перезбирає та перезапускає бота;
+- щопонеділка о 04:00 образ перезбирається з нуля, щоб підтягнути свіжий yt-dlp.
+
+Корисні команди:
+
+```bash
+systemctl list-timers 'vladossaver-*'           # коли наступна перевірка
+journalctl -u vladossaver-update -n 50          # лог оновлень
+sudo systemctl start vladossaver-rebuild        # примусово оновити yt-dlp зараз
+```
+
+Ручне оновлення: `sudo bash deploy/auto-update.sh`.
 FFmpeg встановлюється всередині образу, тека `ffmpeg/` на сервері не потрібна.

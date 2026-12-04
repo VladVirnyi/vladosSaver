@@ -1,0 +1,10 @@
+[Unit]
+Description=vladosSaver: weekly rebuild to pick up yt-dlp fixes
+
+[Timer]
+OnCalendar=Mon *-*-* 04:00:00
+Persistent=true
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target
