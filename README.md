@@ -95,3 +95,17 @@ python -m bot.app
 - **yt-dlp** (Media downloader)
 - **FFmpeg** (Об'єднання відео та аудіо потоків високої якості)
 - **aiohttp** & **python-dotenv**
+
+---
+
+## 🐳 Деплой на сервер (Docker)
+
+```bash
+git clone <repo-url> vladosSaver && cd vladosSaver
+cp .env.example .env   # встав свій BOT_TOKEN
+docker compose up -d --build
+docker compose logs -f   # перегляд логів
+```
+
+Оновлення: `git pull && docker compose up -d --build`.
+FFmpeg встановлюється всередині образу, тека `ffmpeg/` на сервері не потрібна.

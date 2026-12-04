@@ -1,0 +1,6 @@
+.venv
+.env
+.git
+ffmpeg
+downloads
+**/__pycache__

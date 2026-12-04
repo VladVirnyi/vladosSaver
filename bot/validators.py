@@ -24,6 +24,11 @@ def clean_url(url: str) -> str:
     cleaned = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
     return cleaned.rstrip("/")
 
+def _matches_domain(domain: str, allowed: set) -> bool:
+    """True if domain equals an allowed domain or is a subdomain of one."""
+    domain = domain.split(":")[0]
+    return any(domain == d or domain.endswith("." + d) for d in allowed)
+
 def detect_platform(url: str) -> PlatformInfo:
     """
     Validate URL and identify the target social media platform.
@@ -36,12 +41,12 @@ def detect_platform(url: str) -> PlatformInfo:
     path = parsed.path.lower()
     cleaned = clean_url(url)
 
-    # Check TikTok
-    if any(domain.endswith(d) for d in TIKTOK_DOMAINS):
+    # Check TikTok (exact domain or a real subdomain, e.g. "vm.tiktok.com")
+    if _matches_domain(domain, TIKTOK_DOMAINS):
         return PlatformInfo(PlatformType.TIKTOK, url, cleaned)
 
     # Check Instagram
-    if any(domain.endswith(d) for d in INSTAGRAM_DOMAINS):
+    if _matches_domain(domain, INSTAGRAM_DOMAINS):
         if "/reel/" in path or "/reels/" in path:
             return PlatformInfo(PlatformType.INSTAGRAM_REEL, url, cleaned)
         elif "/p/" in path or "/tv/" in path:

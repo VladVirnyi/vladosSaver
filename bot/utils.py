@@ -201,3 +201,26 @@ def safe_cleanup(path: Union[str, Path]) -> None:
             logger.debug(f"Deleted directory: {p}")
     except Exception as e:
         logger.warning(f"Failed to clean up path '{path}': {e}")
+
+def cleanup_old_sessions(download_dir: Union[str, Path], max_age_seconds: int) -> int:
+    """
+    Delete leftover session folders/files in download_dir older than max_age_seconds.
+    Normally each session is removed right after sending; this catches leftovers
+    from crashes or restarts. Returns the number of removed entries.
+    """
+    import time
+    root = Path(download_dir)
+    if not root.is_dir():
+        return 0
+    now = time.time()
+    removed = 0
+    for entry in root.iterdir():
+        try:
+            if now - entry.stat().st_mtime > max_age_seconds:
+                safe_cleanup(entry)
+                removed += 1
+        except OSError:
+            continue
+    if removed:
+        logger.info(f"Cleanup: removed {removed} stale item(s) from {root}")
+    return removed
