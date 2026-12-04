@@ -71,6 +71,30 @@ def find_ffmpeg_location(base_dir: Union[str, Path]) -> Optional[str]:
 
     return None
 
+def is_faststart(video_path: Union[str, Path]) -> bool:
+    """Return True if the MP4 'moov' atom comes before 'mdat' (video can stream instantly)."""
+    try:
+        with open(video_path, "rb") as f:
+            while True:
+                header = f.read(8)
+                if len(header) < 8:
+                    return False
+                size = int.from_bytes(header[:4], "big")
+                box = header[4:8]
+                if box == b"moov":
+                    return True
+                if box == b"mdat":
+                    return False
+                if size == 1:
+                    size = int.from_bytes(f.read(8), "big")
+                    f.seek(size - 16, 1)
+                elif size < 8:
+                    return False
+                else:
+                    f.seek(size - 8, 1)
+    except OSError:
+        return False
+
 def optimize_video_for_mobile(video_path: Union[str, Path], base_dir: Union[str, Path]) -> VideoMetadata:
     """
     Ensures maximum compatibility for mobile Telegram players (iOS/Android):
@@ -125,12 +149,14 @@ def optimize_video_for_mobile(video_path: Union[str, Path], base_dir: Union[str,
     needs_v_transcode = vcodec not in ("h264", "avc1") or pix_fmt != "yuv420p"
     needs_a_transcode = bool(a_stream and acodec not in ("aac", "mp3"))
 
+    needs_rewrite = needs_v_transcode or needs_a_transcode or not is_faststart(path)
+
     fixed_path = path.with_name(f"fixed_{path.name}")
     ffmpeg_cmd = [str(ffmpeg_bin), "-y", "-i", str(path)]
 
     if needs_v_transcode:
         logger.info(f"Transcoding video codec '{vcodec}' ({pix_fmt}) to H.264 (yuv420p) for mobile playback")
-        ffmpeg_cmd.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast", "-crf", "23"])
+        ffmpeg_cmd.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "23"])
     else:
         ffmpeg_cmd.extend(["-c:v", "copy"])
 
@@ -143,9 +169,12 @@ def optimize_video_for_mobile(video_path: Union[str, Path], base_dir: Union[str,
     # Always ensure +faststart
     ffmpeg_cmd.extend(["-movflags", "+faststart", str(fixed_path)])
 
+    if not needs_rewrite:
+        logger.info("Video is already mobile-compatible, skipping FFmpeg rewrite")
+
     try:
-        res = subprocess.run(ffmpeg_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if res.returncode == 0 and fixed_path.exists():
+        res = subprocess.run(ffmpeg_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) if needs_rewrite else None
+        if res is not None and res.returncode == 0 and fixed_path.exists():
             path.unlink(missing_ok=True)
             fixed_path.rename(path)
 

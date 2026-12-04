@@ -65,7 +65,14 @@ class MediaDownloader:
             "max_filesize": config.max_file_size,
             "writethumbnail": False,
             "extract_flat": False,
+            "concurrent_fragment_downloads": 4,
+            "socket_timeout": 20,
         }
+
+        is_instagram = "instagram.com" in url or "instagr.am" in url
+        is_tiktok = "tiktok.com" in url
+        if is_instagram and config.instagram_cookies_file.is_file():
+            ydl_opts["cookiefile"] = str(config.instagram_cookies_file)
 
         if ffmpeg_path:
             logger.info(f"FFmpeg detected at: {ffmpeg_path}")
@@ -95,7 +102,7 @@ class MediaDownloader:
             err_msg_lower = raw_err_msg.lower()
 
             # Handle TikTok extraction errors ("Unable to extract universal data for rehydration", etc.)
-            if "tiktok" in err_msg_lower or "rehydration" in err_msg_lower or "unable to extract" in err_msg_lower:
+            if is_tiktok:
                 logger.info(f"TikTok extraction error detected. Attempting TikWM fallback for URL: {url}")
                 try:
                     return self._download_tiktok_fallback(url, session_dir, session_id)
@@ -103,7 +110,7 @@ class MediaDownloader:
                     logger.warning(f"TikTok fallback failed: {tt_err}")
 
             # Handle Instagram photo posts ("There is no video in this post")
-            if "there is no video in this post" in err_msg_lower or "no video" in err_msg_lower:
+            if is_instagram and ("there is no video in this post" in err_msg_lower or "no video" in err_msg_lower):
                 logger.info(f"Instagram photo post detected. Attempting photo fallback for URL: {url}")
                 try:
                     return self._download_instagram_photo_fallback(url, session_dir, session_id)
@@ -128,8 +135,12 @@ class MediaDownloader:
                     ) from fallback_err
 
             safe_cleanup(session_dir)
-            if "private" in err_msg_lower or "login" in err_msg_lower:
-                raise PermissionError("This post is private or requires authorization.") from e
+            if any(k in err_msg_lower for k in ("cookies", "unreachable", "authentication", "login", "private")):
+                if "/stories/" in url:
+                    msg = "Сторіз Instagram доступні лише з авторизацією, а cookies бота не налаштовані або застаріли."
+                else:
+                    msg = "Допис приватний або Instagram вимагає авторизацію."
+                raise PermissionError(msg) from e
             elif "not found" in err_msg_lower or "404" in err_msg_lower:
                 raise FileNotFoundError("The requested media was deleted or not found.") from e
             else:

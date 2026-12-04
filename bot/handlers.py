@@ -130,8 +130,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await status_msg.delete()
         logger.info(f"Successfully processed URL for user {update.effective_user.id}")
 
-    except PermissionError:
-        await status_msg.edit_text("🔒 Не вдалося завантажити: профіль приватний або допис недоступний.")
+    except PermissionError as pe:
+        await status_msg.edit_text(f"🔒 Не вдалося завантажити: {pe}")
     except FileNotFoundError:
         await status_msg.edit_text("❌ Не вдалося знайти медіа: допис видалено або посилання застаріло.")
     except ValueError as ve:

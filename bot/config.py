@@ -15,6 +15,8 @@ class Config:
     bot_token: str = os.getenv("BOT_TOKEN", "")
     download_dir: Path = BASE_DIR / os.getenv("DOWNLOAD_DIRECTORY", "downloads")
     max_file_size: int = int(os.getenv("MAX_FILE_SIZE", 52428800))  # Default: 50MB limit for Telegram bots
+    # Netscape-format cookies of an Instagram account (needed for stories / login-only posts)
+    instagram_cookies_file: Path = BASE_DIR / os.getenv("INSTAGRAM_COOKIES_FILE", "secrets/instagram_cookies.txt")
     log_level: str = os.getenv("LOG_LEVEL", "INFO").upper()
 
     def validate(self) -> None:
