@@ -71,6 +71,30 @@ def find_ffmpeg_location(base_dir: Union[str, Path]) -> Optional[str]:
 
     return None
 
+def has_video_stream(media_path: Union[str, Path], base_dir: Union[str, Path]) -> bool:
+    """Return False only if ffprobe confirms there is no real video (e.g. audio-only file)."""
+    ffmpeg_dir = find_ffmpeg_location(base_dir)
+    if not ffmpeg_dir:
+        return True
+    ffprobe_bin = Path(ffmpeg_dir) / ("ffprobe.exe" if os.name == "nt" else "ffprobe")
+    if not ffprobe_bin.exists():
+        return True
+    res = subprocess.run(
+        [str(ffprobe_bin), "-v", "quiet", "-print_format", "json", "-show_streams", str(media_path)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace"
+    )
+    try:
+        streams = json.loads(res.stdout).get("streams", [])
+    except ValueError:
+        return True
+    if not streams:
+        return True
+    # Cover art embedded in an audio file is reported as a video stream: ignore it
+    return any(
+        s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")
+        for s in streams
+    )
+
 def is_faststart(video_path: Union[str, Path]) -> bool:
     """Return True if the MP4 'moov' atom comes before 'mdat' (video can stream instantly)."""
     try:

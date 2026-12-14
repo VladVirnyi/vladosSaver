@@ -17,6 +17,7 @@ from bot.utils import (
     safe_cleanup,
     find_ffmpeg_location,
     optimize_video_for_mobile,
+    has_video_stream,
     VideoMetadata
 )
 
@@ -108,6 +109,9 @@ class MediaDownloader:
                     return self._download_tiktok_fallback(url, session_dir, session_id)
                 except Exception as tt_err:
                     logger.warning(f"TikTok fallback failed: {tt_err}")
+                    if "/photo/" in url or "/photo/" in err_msg_lower:
+                        safe_cleanup(session_dir)
+                        raise RuntimeError("Не вдалося завантажити фото з цієї публікації TikTok.") from tt_err
 
             # Handle Instagram photo posts ("There is no video in this post")
             if is_instagram and ("there is no video in this post" in err_msg_lower or "no video" in err_msg_lower):
@@ -153,7 +157,7 @@ class MediaDownloader:
     def _download_tiktok_fallback(
         self, url: str, session_dir: Path, session_id: str
     ) -> DownloadResult:
-        """Fallback extractor for TikTok videos using TikWM API."""
+        """Fallback extractor for TikTok videos and photo posts using TikWM API."""
         api_url = "https://www.tikwm.com/api/?" + urllib.parse.urlencode({"url": url, "hd": 1})
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
@@ -164,6 +168,13 @@ class MediaDownloader:
             data = json.loads(resp.read().decode("utf-8"))
             if data.get("code") != 0:
                 raise RuntimeError(f"TikWM API error: {data.get('msg')}")
+
+            # Photo posts: "play" holds only the background music, so take the images
+            images = data.get("data", {}).get("images")
+            if images:
+                return self._download_tiktok_photos(
+                    images, data["data"].get("title"), session_dir, session_id
+                )
 
             play_url = data.get("data", {}).get("play") or data.get("data", {}).get("wmplay")
             if not play_url:
@@ -189,6 +200,9 @@ class MediaDownloader:
                     raise RuntimeError("Downloaded TikTok video stream is empty.")
                 out_path.write_bytes(video_bytes)
 
+        if not has_video_stream(out_path, BASE_DIR):
+            raise RuntimeError("TikWM returned audio only, no video or photos.")
+
         # Optimize for mobile streaming & extract metadata
         metadata = optimize_video_for_mobile(out_path, BASE_DIR)
 
@@ -200,6 +214,37 @@ class MediaDownloader:
             title=title,
             session_dir=session_dir,
             metadata=metadata
+        )
+
+    def _download_tiktok_photos(
+        self, image_urls: List[str], title: Optional[str], session_dir: Path, session_id: str
+    ) -> DownloadResult:
+        """Download every image of a TikTok photo post, keeping the original order."""
+        # Drop anything a failed yt-dlp attempt left behind (e.g. the music track)
+        for leftover in session_dir.iterdir():
+            safe_cleanup(leftover)
+
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+            "Referer": "https://www.tiktok.com/",
+        }
+        files = []
+        for i, img_url in enumerate(image_urls):
+            req = urllib.request.Request(img_url, headers=headers)
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                image_bytes = resp.read()
+            if not image_bytes:
+                raise RuntimeError(f"TikTok image {i + 1} is empty.")
+            out_path = session_dir / f"photo_{i:03d}.jpg"
+            out_path.write_bytes(image_bytes)
+            files.append(out_path)
+
+        logger.info(f"Successfully downloaded {len(files)} TikTok photo(s) for session {session_id}")
+        return DownloadResult(
+            files=files,
+            media_type="photo",
+            title=title or "TikTok Photo",
+            session_dir=session_dir
         )
 
     def _download_instagram_photo_fallback(
@@ -269,6 +314,10 @@ class MediaDownloader:
 
             metadata = None
             if media_type == "video":
+                # TikTok photo posts may yield only the music track: let the fallback fetch the photos
+                if "tiktok.com" in url and not any(has_video_stream(f, BASE_DIR) for f in downloaded_files):
+                    raise yt_dlp.utils.DownloadError("TikTok post has no video stream (photo post)")
+
                 # Ensure all video files are fully compatible with mobile devices
                 for vid_file in downloaded_files:
                     metadata = optimize_video_for_mobile(vid_file, BASE_DIR)
