@@ -85,6 +85,10 @@ class MediaDownloader:
                 "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
                 "bestvideo+bestaudio/best"
             )
+            if is_tiktok:
+                # TikTok serves video+audio in one file: take ready H.264 to avoid slow transcoding.
+                # The "download" format is watermarked, so it must never win over clean H.265.
+                ydl_opts["format"] = "best[vcodec~='^(avc|h264)'][format_id!=download]/" + ydl_opts["format"]
             ydl_opts["merge_output_format"] = "mp4"
             ydl_opts["postprocessor_args"] = {
                 "Merger": ["-movflags", "+faststart"]
